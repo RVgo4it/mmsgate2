@@ -11,8 +11,10 @@ NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE US
 OF THIS SOFTWARE.
 */
 
+// v1.7.3 12/3/2026 Increased timeouts due to slow VoIP.ms API, fix for E164 and pop_subacctdb only runs at startup and VoIP.ms page "Refresh" button.
+// One of the increased timeouts is in the Linphone client.  Thus, reconfig of the clients may be needed.
 // v1.7.2 11/29/2026 Minor bug fix.
-// v1.7.1 11/19/2026 Increased timeouts for TLS and fix for local cert.  
+// v1.7.1 11/19/2026 Increased timeouts for TLS and fix for local cert.
 // v1.7.0 11/5/2026 Added authentication for file uploads.  If upgrading from < 1.7.0, reconfig clients and use this command to activate:
 // docker exec mmsgate2 sudo bash -c ". /etc/opensips/globalcfg.sh; gup HTPWFILE Y; /scripts/certs.sh mksite; nginx -s reload;"
 // v1.6.0 10/15/2026 Added automatic switch to MMS for text message over 160 in length.
@@ -869,8 +871,16 @@ func webhookHandler(w http.ResponseWriter, r *http.Request) {
 		if count != 0 {
 			noinsertwhy = "blocked"
 		} else {
+			// E164 support - just remove extra +1
+			if webhook.Data.Payload.From.Phone_number[:2] == "+1" {
+				webhook.Data.Payload.From.Phone_number = webhook.Data.Payload.From.Phone_number[2:]
+			}
 			// loop for each "to" DID found in json
 			for _, to := range webhook.Data.Payload.To {
+				// E164 support - just remove extra +1
+				if to.Phone_number[:2] == "+1" {
+					to.Phone_number = to.Phone_number[2:]
+				}
 				// got one to send
 				ml.mylog(syslog.LOG_DEBUG, "Processing To: "+to.Phone_number)
 				// get all sub accts for this DID
@@ -1002,7 +1012,7 @@ type toacct struct {
 func get_tosubaccts(to string) ([]toacct, error) {
 	// look up sub accts w/ caller ID matching receiving DID
 	rows, err := db.Query("SELECT account, domain FROM subacct WHERE domain IS NOT NULL AND domain != '' AND smsmms = 1 AND callerid = ?;",
-		to)
+		to[len(to)-10:])
 	if err != nil {
 		ml.mylog(syslog.LOG_ERR, "SQL error getting accts for msg: "+err.Error())
 		return nil, errors.New("SQL error getting accts for msg: " + err.Error())
@@ -1269,6 +1279,13 @@ func reconcile() error {
 			// keep track if we sent it
 			noinsert := true
 			noinsertwhy := "none"
+			// E164 support - just remove extra +1
+			if sms.Contact[:2] == "+1" {
+				sms.Contact = sms.Contact[2:]
+			}
+			if sms.Did[:2] == "+1" {
+				sms.Did = sms.Did[2:]
+			}
 			// from number blocked?
 			var blkcount int64
 			err = db.QueryRow("SELECT COUNT(*) FROM blocked WHERE ? LIKE number;", sms.Contact).Scan(&blkcount)
@@ -1621,7 +1638,7 @@ func adminHandler(w http.ResponseWriter, r *http.Request) {
 	if ok {
 		err = t.ExecuteTemplate(w, "base", data)
 		if err != nil {
-			ml.mylog(syslog.LOG_ERR, "Error from ExecuteTemplate: "+err.Error())
+			ml.mylog(syslog.LOG_ERR, "Error from ExecuteTemplate (client disconnect?): "+err.Error())
 			w.WriteHeader(http.StatusInternalServerError)
 		} else {
 			// w.WriteHeader(http.StatusOK)
@@ -1895,7 +1912,8 @@ func voipmsmenu(Form url.Values, data *dat) (retfrorm string, reterr error) {
 	// need VoIP.ms changes?
 	changesneeded := false
 	// first time here? or hit refresh?
-	if Form.Get("thispage") != data.Thispage || Form.Get("button1") == "Refresh" {
+	// if Form.Get("thispage") != data.Thispage || Form.Get("button1") == "Refresh" {
+	if Form.Get("button1") == "Refresh" {
 		// get fresh sub accts from voip.ms
 		msg := pop_subacctdb()
 		// pass along any messages
@@ -1904,6 +1922,8 @@ func voipmsmenu(Form url.Values, data *dat) (retfrorm string, reterr error) {
 			ml.mylog(syslog.LOG_WARNING, "Msg from populate sub acct func: "+m)
 			data.Msgs = append(data.Msgs, template.HTML(m))
 		}
+	} else {
+		data.Msgs = append(data.Msgs, template.HTML("If you made changes to any sub accounts or DIDs, please hit 'Refresh'."))
 	}
 	// search through form data for action to perform
 	for k, v := range Form {
@@ -2439,8 +2459,8 @@ func gen_config(rows []map[string]any, data *dat, uuid string, linphone string) 
 		"audio_codec_1": {{"mime", true, "GSM"}, {"rate", true, "13000"}, {"channels", true, "1"}, {"enabled", true, "1"}},
 		"audio_codec_2": {{"mime", true, "G729"}, {"rate", true, "8000"}, {"channels", true, "1"}, {"enabled", true, "1"}},
 		"audio_codec_3": {{"mime", true, "G722"}, {"rate", true, "64000"}, {"channels", true, "1"}, {"enabled", true, "1"}},
-		"sip": {{"media_encryption", true, "srtp"}, {"media_encryption_mandatory", true, "1"}, {"im_notif_policy", true, "none"}, {"default_proxy", true, "0"},
-			{"use_ipv6", true, "0"}, {"publish_presence", true, "0"}}} {
+		"sip": {{"media_encryption", true, "srtp"}, {"media_encryption_mandatory", true, "1"}, {"im_notif_policy", true, "none"},
+			{"default_proxy", true, "0"}, {"tcp_tls_keepalive", true, "70000"}, {"use_ipv6", true, "0"}, {"publish_presence", true, "0"}}} {
 		for _, ent := range ents {
 			add2xml(secname, ent)
 		}
