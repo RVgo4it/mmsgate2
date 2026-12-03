@@ -11,6 +11,7 @@ NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE US
 OF THIS SOFTWARE.
 */
 
+// v1.7.4 12/3/2026 Realm fix to client config for file upload authentication.
 // v1.7.3 12/3/2026 Increased timeouts due to slow VoIP.ms API, fix for E164 and pop_subacctdb only runs at startup and VoIP.ms page "Refresh" button.
 // One of the increased timeouts is in the Linphone client.  Thus, reconfig of the clients may be needed.
 // v1.7.2 11/29/2026 Minor bug fix.
@@ -2499,7 +2500,8 @@ func gen_config(rows []map[string]any, data *dat, uuid string, linphone string) 
 				{"realm", true, domain}, {"ha1", true, ha1}, {"algorithm", true, "MD5"}, {"domain", true, domain}}}
 		} else if pwenc == "Clear" {
 			// clear text password
-			authinfo = map[string][]Entry{"auth_info_" + si: {{"username", true, account}, {"passwd", true, pw}, {"domain", true, domain}}}
+			authinfo = map[string][]Entry{"auth_info_" + si: {{"username", true, account}, {"passwd", true, pw},
+				{"realm", true, domain}, {"domain", true, domain}}}
 		} else {
 			// no password, client will prompt
 			authinfo = map[string][]Entry{"auth_info_" + si: {{"username", true, account}, {"domain", true, domain}}}
