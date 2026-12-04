@@ -11,6 +11,7 @@ NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE US
 OF THIS SOFTWARE.
 */
 
+// v1.7.5 12/4/2026 Added "save_auth_info=0" to xml config to clear old auths plus admin page improvements.
 // v1.7.4 12/3/2026 Realm fix to client config for file upload authentication.
 // v1.7.3 12/3/2026 Increased timeouts due to slow VoIP.ms API, fix for E164 and pop_subacctdb only runs at startup and VoIP.ms page "Refresh" button.
 // One of the increased timeouts is in the Linphone client.  Thus, reconfig of the clients may be needed.
@@ -456,6 +457,7 @@ func pop_subacctdb() (msg []string) {
 	if err != nil {
 		ml.mylog(syslog.LOG_ERR, "API call for getServersInfo: "+err.Error())
 		msg = append(msg, "Error API call for getServersInfo: "+err.Error())
+		return
 	}
 	ml.mylog(syslog.LOG_DEBUG, "VoIP.ms API getServersInfo: "+string(bodysrv))
 	// parse the JSON
@@ -473,6 +475,7 @@ func pop_subacctdb() (msg []string) {
 	if err != nil {
 		ml.mylog(syslog.LOG_ERR, "API call for configmenu/getServersInfo/parse: "+err.Error())
 		msg = append(msg, "Error API call for getServersInfo/parse: "+err.Error())
+		return
 	}
 	// empty out the pops table
 	_, err = db.Exec("DELETE FROM pops;")
@@ -1910,6 +1913,13 @@ func voipmsmenu(Form url.Values, data *dat) (retfrorm string, reterr error) {
 	data.Thispage = "voipmsmenu"
 	data.Nextpage = "voipmsmenu"
 	data.Title2 = " - Manage Voip.ms Sub Accounts"
+	// webhook path needed for did setting at https://voip.ms
+	dnsname := os.Getenv("DNSNAME")
+	protocol := os.Getenv("PROTOCOL")
+	webport := os.Getenv("WEBPORT")
+	pathgate := os.Getenv("PATHGATE")
+	webpostpath := protocol + "://" + dnsname + ":" + webport + pathgate
+	ml.mylog(syslog.LOG_DEBUG, "Web hook path: "+webpostpath)
 	// need VoIP.ms changes?
 	changesneeded := false
 	// first time here? or hit refresh?
@@ -1978,7 +1988,8 @@ func voipmsmenu(Form url.Values, data *dat) (retfrorm string, reterr error) {
 	}
 	// get sub accts for form list
 	query := "SELECT account, callerid, CASE smsmms WHEN 0 THEN 'Ignore' ELSE 'Accept' END AS smsmms, IFNULL(linphone, 'N/A') AS linphone, " +
-		"CASE ext WHEN '' THEN 'null' ELSE ext END AS ext, CASE tls WHEN 0 THEN 'N/A' ELSE 'TLS' END AS tls, internal_cnam, description FROM subacct ORDER BY callerid,account;"
+		"CASE ext WHEN '' THEN 'null' ELSE ext END AS ext, CASE tls WHEN 0 THEN 'N/A' ELSE 'TLS' END AS tls, internal_cnam, description, domain, webhook, webhookenb, smsenb " +
+		"FROM subacct LEFT JOIN dids ON subacct.callerid = dids.did ORDER BY callerid,account;"
 	rows, err := query2map(query)
 	if err != nil {
 		ml.mylog(syslog.LOG_ERR, "Getting accts for voipmsmenu: "+err.Error())
@@ -1988,8 +1999,9 @@ func voipmsmenu(Form url.Values, data *dat) (retfrorm string, reterr error) {
 	data.CustomItems = append(data.CustomItems, struct {
 		Header bool
 		Row    []any
-	}{true, []any{"Sub Account", "", "DID/CallerID", "SMS/MMS", "Push Notif", "", "Extension", "Internal Cnam", "Encryption", "Description", "", "Note"}})
+	}{true, []any{"Sub Account", "", "Domain/Realm", "DID/CallerID", "SMS/MMS", "Push Notif", "", "Extension", "Internal Cnam", "Encryption", "Description", "", "Note"}})
 	// loop each receiving sub acct and add row to form
+	lastcid := any("")
 	for i, row := range rows {
 		si := strconv.Itoa(i)
 		// tag to get the acct name later when apply hit
@@ -2038,14 +2050,28 @@ func voipmsmenu(Form url.Values, data *dat) (retfrorm string, reterr error) {
 			note += "Please select a DID for 'CallerID Number' for sub account.  "
 			disabled = "disabled"
 		}
+		// check this did/cid?
+		if lastcid != row["callerid"] && Form.Get("button1") != "Refresh" {
+			// webhook, webhookenb
+			if row["webhook"] != any(webpostpath) {
+				changesneeded = true
+				data.Msgs = append(data.Msgs, template.HTML("Please enable 'SMS/MMS Webhook URL' for DID "+row["callerid"].(string)+" and set it to "+webpostpath))
+			}
+			// smsenb
+			if row["smsenb"].(string) != "1" {
+				changesneeded = true
+				data.Msgs = append(data.Msgs, template.HTML("Please enable 'Message Service (SMS/MMS)' for DID "+row["callerid"].(string)))
+			}
+		}
 		// config button to config the client w/ this sub acct
 		configtag := template.HTML(fmt.Sprintf("<input %s id='client_config-%d' name='client_config-%d' type='submit' value='Client Config'>", disabled, i, i))
 		// append the row
 		data.CustomItems = append(data.CustomItems, struct {
 			Header bool
 			Row    []any
-		}{false, []any{row["account"], accounthiddentag, row["callerid"], smsmmsselecttag, linphoneselecttag,
+		}{false, []any{row["account"], accounthiddentag, row["domain"], row["callerid"], smsmmsselecttag, linphoneselecttag,
 			applytag, row["ext"], row["internal_cnam"], row["tls"], row["description"], configtag, note}})
+		lastcid = row["callerid"]
 	}
 	if changesneeded {
 		data.Msgs = append(data.Msgs, template.HTML("Please logon to <a href='https://voip.ms/' target='_blank'>VoIP.ms</a> and make the necessary changes."))
@@ -2461,7 +2487,8 @@ func gen_config(rows []map[string]any, data *dat, uuid string, linphone string) 
 		"audio_codec_2": {{"mime", true, "G729"}, {"rate", true, "8000"}, {"channels", true, "1"}, {"enabled", true, "1"}},
 		"audio_codec_3": {{"mime", true, "G722"}, {"rate", true, "64000"}, {"channels", true, "1"}, {"enabled", true, "1"}},
 		"sip": {{"media_encryption", true, "srtp"}, {"media_encryption_mandatory", true, "1"}, {"im_notif_policy", true, "none"},
-			{"default_proxy", true, "0"}, {"tcp_tls_keepalive", true, "70000"}, {"use_ipv6", true, "0"}, {"publish_presence", true, "0"}}} {
+			{"default_proxy", true, "0"}, {"tcp_tls_keepalive", true, "70000"}, {"use_ipv6", true, "0"}, {"publish_presence", true, "0"},
+			{"save_auth_info", true, "0"}}} {
 		for _, ent := range ents {
 			add2xml(secname, ent)
 		}
@@ -3174,6 +3201,14 @@ func sqldump(Form url.Values, data *dat) (retfrorm string, reterr error) {
 		data.Msgs = append(data.Msgs, template.HTML("SQL dump of table \"subacct\" returned error: "+err.Error()))
 	} else {
 		data.Msgs = append(data.Msgs, template.HTML("Database dump of table \"subacct\":<br><table>"+string(cmdout)+"</table>"))
+	}
+	// also dids table
+	cmdout, err = exec.Command("bash", "-c", ". /etc/opensips/globalcfg.sh; sqlite3 -html -header $DBPATHM \""+
+		"SELECT dids.rowid,dids.*,pops.name,pops.shortname,pops.hostname FROM dids LEFT JOIN pops ON dids.pop = pops.pop order by dids.rowid;\"").Output()
+	if err != nil {
+		data.Msgs = append(data.Msgs, template.HTML("SQL dump of table \"dids/pops\" returned error: "+err.Error()))
+	} else {
+		data.Msgs = append(data.Msgs, template.HTML("Database dump of table \"dids\" with join to \"pops\":<br><table>"+string(cmdout)+"</table>"))
 	}
 	// and linphone table
 	cmdout, err = exec.Command("bash", "-c", ". /etc/opensips/globalcfg.sh; sqlite3 -html -header $DBPATHM \""+
