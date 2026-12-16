@@ -27,6 +27,8 @@ apt update && apt install -y htop rsyslog nano traceroute ufw wireguard wireguar
 ```bash
 ufw default deny incoming
 ufw allow OpenSSH
+ufw allow 38443/tcp
+ufw allow 5061/tcp
 ufw enable
 ```
 
