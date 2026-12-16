@@ -11,6 +11,7 @@ NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE US
 OF THIS SOFTWARE.
 */
 
+// v1.7.6 12/16/2026 Fix for cross PoP authentication for extension dialing/messaging via external SIP address, i.e. 399999#9#99@site.voip.ms and VPS doc updates.
 // v1.7.5 12/4/2026 Added "save_auth_info=0" to xml config to clear old auths plus admin page improvements.
 // v1.7.4 12/3/2026 Realm fix to client config for file upload authentication.
 // v1.7.3 12/3/2026 Increased timeouts due to slow VoIP.ms API, fix for E164 and pop_subacctdb only runs at startup and VoIP.ms page "Refresh" button.
@@ -2387,6 +2388,18 @@ func gen_config(rows []map[string]any, data *dat, uuid string, linphone string) 
 		return
 	}
 	// vcard done
+
+	// need a list of servers used by the DIDs
+	hostrows, err := query2map("SELECT hostname FROM pops WHERE pop IN (SELECT pop FROM dids);")
+	if err != nil {
+		reterr = err
+		return
+	}
+	hosts := []string{}
+	for _, row := range hostrows {
+		hosts = append(hosts, row["hostname"].(string))
+	}
+
 	data.Msgs = append(data.Msgs, template.HTML("Generated vcard contacts list for including in XML config: <a href='"+vcardurl+"'>contacts.vcard</a>"))
 	// get config default provisioning XML
 	resp, err := http.Get("https://subscribe.linphone.org/provisioning")
@@ -2476,6 +2489,112 @@ func gen_config(rows []map[string]any, data *dat, uuid string, linphone string) 
 			}
 		}
 	}
+	// for xml sip section
+	save_auth_info := "0"
+	// slice of cfg accts just for msgs note
+	cfgaccts := []string{}
+	// loop accts to config, adding/updating an auth_info_* section for each account for each pop and for file storage
+	var i int = 0
+	for _, row := range rows {
+		// handy values
+		account := row["account"].(string)
+		cfgaccts = append(cfgaccts, account)
+		domain := row["domain"].(string)
+		pwenc := row["pwenc"].(string)
+		pw := row["password"].(string)
+		fpw := row["filepasswd"].(string)
+		// linphone acct auth?
+		if domain == "sip.linphone.org" {
+			// calc ha1...
+			hasher := md5.New()
+			hasher.Write([]byte(account + ":" + domain + ":" + pw))
+			// for linphone acct auth
+			for secname, ents := range map[string][]Entry{"auth_info_" + strconv.Itoa(i): {{"username", true, account}, {"domain", true, domain},
+				{"realm", true, domain}, {"ha1", true, hex.EncodeToString(hasher.Sum(nil))}, {"algorithm", true, "MD5"}}} {
+				for _, ent := range ents {
+					add2xml(secname, ent)
+				}
+			}
+			// next section
+			i++
+		} else {
+			// it's a voip.ms account
+			// loop each host used for DID's POP
+			for _, host := range hosts {
+				// "pwenc" = "Encrypted" "Clear" "None"
+				switch pwenc {
+				case "Encrypted":
+					// calc ha1...
+					hasher := md5.New()
+					hasher.Write([]byte(account + ":" + host + ":" + pw))
+					// for voip.ms acct ha1 auth
+					for secname, ents := range map[string][]Entry{"auth_info_" + strconv.Itoa(i): {{"username", true, account}, {"domain", true, domain},
+						{"realm", true, host}, {"ha1", true, hex.EncodeToString(hasher.Sum(nil))}, {"algorithm", true, "MD5"}}} {
+						for _, ent := range ents {
+							add2xml(secname, ent)
+						}
+					}
+				case "Clear":
+					// clear text password
+					for secname, ents := range map[string][]Entry{"auth_info_" + strconv.Itoa(i): {{"username", true, account}, {"passwd", true, pw},
+						{"realm", true, host}, {"domain", true, domain}}} {
+						for _, ent := range ents {
+							add2xml(secname, ent)
+						}
+					}
+				default:
+					// no password, client will prompt
+					for secname, ents := range map[string][]Entry{"auth_info_" + strconv.Itoa(i): {{"username", true, account}, {"realm", true, host},
+						{"domain", true, domain}}} {
+						for _, ent := range ents {
+							add2xml(secname, ent)
+						}
+					}
+					// need to be able to save the pw once entered
+					save_auth_info = "1"
+				}
+				// next section
+				i++
+			}
+			// clear text password for file realm - not used for a linphone acct
+			for secname, ents := range map[string][]Entry{"auth_info_" + strconv.Itoa(i): {{"username", true, account}, {"domain", true, domain},
+				{"passwd", true, fpw}, {"realm", true, "file"}}} {
+				for _, ent := range ents {
+					add2xml(secname, ent)
+				}
+			}
+			// next section
+			i++
+		}
+	}
+	// loop accts to config for reg, adding/updating proxy_* section for each
+	for j, row := range rows {
+		// handy values
+		account := row["account"].(string)
+		domain := row["domain"].(string)
+		regexp := row["max_expiry"].(string)
+		// proxy_*/reg_identity - little different for linphone.org vs voip.ms
+		reg_identity := `"` + account + `" <sips:` + account + `@` + domain + `>`
+		if domain == "sip.linphone.org" {
+			// for linphone acct auth
+			reg_identity = `"` + account + `" <sip:` + account + `@` + domain + `;transport=tls>`
+		}
+		// only enable push notification if there was a linphone acct
+		pn := "1"
+		if linphone == "" {
+			pn = "0"
+		}
+		// config proxy_* for this acct
+		for secname, ents := range map[string][]Entry{"proxy_" + strconv.Itoa(j): {{"reg_identity", true, reg_identity}, {"quality_reporting_enabled", true, "0"},
+			{"publish", true, "0"}, {"reg_proxy", true, "<sip:" + dnsname + ";transport=tls>"}, {"reg_route", true, "<sip:" + dnsname + ";transport=tls>"},
+			{"nat_policy_ref", true, newref}, {"avpf", true, "1"}, {"dial_escape_plus", true, "0"}, {"reg_expires", true, regexp}, {"reg_sendregister", true, "1"},
+			{"refkey", true, "push_notification"}, {"push_notification", true, pn}, {"remote_push_notification_allowed", true, pn},
+			{"push_notification_allowed", true, pn}, {"realm", true, domain}}} {
+			for _, ent := range ents {
+				add2xml(secname, ent)
+			}
+		}
+	}
 	// some common changes to the config...
 	// added misc/transient_provisioning=1 ... including in XML causes issues w/ sip/default_proxy
 	for secname, ents := range map[string][]Entry{"nat_policy_0": {{"ref", true, newref}, {"stun_server", true, "stun.linphone.org"}},
@@ -2488,91 +2607,9 @@ func gen_config(rows []map[string]any, data *dat, uuid string, linphone string) 
 		"audio_codec_3": {{"mime", true, "G722"}, {"rate", true, "64000"}, {"channels", true, "1"}, {"enabled", true, "1"}},
 		"sip": {{"media_encryption", true, "srtp"}, {"media_encryption_mandatory", true, "1"}, {"im_notif_policy", true, "none"},
 			{"default_proxy", true, "0"}, {"tcp_tls_keepalive", true, "70000"}, {"use_ipv6", true, "0"}, {"publish_presence", true, "0"},
-			{"save_auth_info", true, "0"}}} {
+			{"save_auth_info", true, save_auth_info}}} {
 		for _, ent := range ents {
 			add2xml(secname, ent)
-		}
-	}
-	// slice of cfg accts just for msgs note
-	cfgaccts := []string{}
-	// loop accts to config, adding/updating an auth_info_* and proxy_* section for each
-	var i int = 0
-	for _, row := range rows {
-		si := strconv.Itoa(i)
-		// handy values
-		account := row["account"].(string)
-		cfgaccts = append(cfgaccts, account)
-		domain := row["domain"].(string)
-		pwenc := row["pwenc"].(string)
-		pw := row["password"].(string)
-		regexp := row["max_expiry"].(string)
-		// calc ha1...  maybe needed
-		ha1text := account + ":" + domain + ":" + pw
-		hasher := md5.New()
-		hasher.Write([]byte(ha1text))
-		ha1 := hex.EncodeToString(hasher.Sum(nil))
-		// proxy_*/reg_identity - little different for linphone.org vs voip.ms
-		reg_identity := `"` + account + `" <sips:` + account + `@` + domain + `>`
-		// setup authentication for acct
-		var authinfo map[string][]Entry
-		// "pwenc" = "Encrypted" "Clear" "None"
-		if domain == "sip.linphone.org" {
-			// for linphone acct auth
-			reg_identity = `"` + account + `" <sip:` + account + `@` + domain + `;transport=tls>`
-			authinfo = map[string][]Entry{"auth_info_" + si: {{"username", true, account}, {"domain", true, domain},
-				{"realm", true, domain}, {"ha1", true, ha1}, {"algorithm", true, "MD5"}}}
-		} else if pwenc == "Encrypted" {
-			// for voip.ms acct w/ ha1 enc pw (realm must match server/domain, usually does...)
-			authinfo = map[string][]Entry{"auth_info_" + si: {{"username", true, account}, {"domain", true, domain},
-				{"realm", true, domain}, {"ha1", true, ha1}, {"algorithm", true, "MD5"}, {"domain", true, domain}}}
-		} else if pwenc == "Clear" {
-			// clear text password
-			authinfo = map[string][]Entry{"auth_info_" + si: {{"username", true, account}, {"passwd", true, pw},
-				{"realm", true, domain}, {"domain", true, domain}}}
-		} else {
-			// no password, client will prompt
-			authinfo = map[string][]Entry{"auth_info_" + si: {{"username", true, account}, {"domain", true, domain}}}
-		}
-		// config auth_info_* for this acct
-		for secname, ents := range authinfo {
-			for _, ent := range ents {
-				add2xml(secname, ent)
-			}
-		}
-		// only enable push notification if there was a linphone acct
-		pn := "1"
-		if linphone == "" {
-			pn = "0"
-		}
-		// config proxy_* for this acct
-		for secname, ents := range map[string][]Entry{"proxy_" + si: {{"reg_identity", true, reg_identity}, {"quality_reporting_enabled", true, "0"},
-			{"publish", true, "0"}, {"reg_proxy", true, "<sip:" + dnsname + ";transport=tls>"}, {"reg_route", true, "<sip:" + dnsname + ";transport=tls>"},
-			{"nat_policy_ref", true, newref}, {"avpf", true, "1"}, {"dial_escape_plus", true, "0"}, {"reg_expires", true, regexp}, {"reg_sendregister", true, "1"},
-			{"refkey", true, "push_notification"}, {"push_notification", true, pn}, {"remote_push_notification_allowed", true, pn},
-			{"push_notification_allowed", true, pn}, {"realm", true, domain}}} {
-			for _, ent := range ents {
-				add2xml(secname, ent)
-			}
-		}
-		// next section
-		i++
-	}
-	// loop accts again, adding auth_info_* for file pw
-	for _, row := range rows {
-		si := strconv.Itoa(i)
-		account := row["account"].(string)
-		fpw := row["filepasswd"].(string)
-		if fpw != "" {
-			// clear text password for file realm
-			authinfo := map[string][]Entry{"auth_info_" + si: {{"username", true, account}, {"passwd", true, fpw}, {"realm", true, "file"}}}
-			// config auth_info_* for this acct
-			for secname, ents := range authinfo {
-				for _, ent := range ents {
-					add2xml(secname, ent)
-				}
-			}
-			// next section
-			i++
 		}
 	}
 	// write the XML config file

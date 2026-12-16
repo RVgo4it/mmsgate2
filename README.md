@@ -174,7 +174,7 @@ on the system, you can follow the guide
 install Ubuntu</a>.  You'll want to use the "Install using the apt 
 repository" method.  <br><br>
 To make future activity easier, grant your user Docker rights: 
-<pre><code>sudo usermod -a -G docker $USER
+<pre><code>sudo adduser --verbose $USER docker
 </code></pre>
 <br><br>
 Tip for the Raspberry Pi:  These devices don't need many accessories.  
@@ -185,13 +185,7 @@ in the router to get the Pi's IP address.  Thus, no keyboard or monitor
 needed.  Just SSH to it.  Be sure to disable power management and add a 
 swap file.  Details for the Raspberry Pi Zero 2 W are here: 
 <a href='RASPI02W.MD' target='_blank'>RASPI02W.MD</a>.<br><br>
-Tip for VPS: The admin interface is not available except via a 
-private network such as 192.168.0.0/16 or 10.0.0.0/8.  Naturally, A VPS 
-may not have a private network. However, it is available locally within 
-the container via port 38080.  Use the following command to open a web 
-browser locally:
-<pre><code>docker exec -it mmsgate2 lynx http://127.0.0.1:38080/admin
-</code></pre>
+Tip for a Virtual Private Server (VPS): A VPS has lots of options and special security requirements.  Details for ordering and setting it us are here: <a href='VPS.MD' target='_blank'>VPS.MD</a>
 </details>
 
 <details details name='host'>
@@ -235,7 +229,7 @@ You will see multiple downloads and extracts for the image layers.  It may take 
 
 ### Docker Container
 
-For the following command, make note of some options you may want to change.  For example, to give MMSGate2 more memory, adjust the "-m 100m" to "-m 200m" for 200 megs of memory as an example.  You can adjust the "--cpus 2" option to use more CPU cores.  However, more cores means more processes and more processes need more memory.  Also note the "TZ=America/New_York" value.  Depending on your time zone, you may want to change it to "TZ=America/Chicago", "TZ=America/Los_Angeles" or "TZ=America/Denver".  
+For the following command, make note of some options you may want to change.  For example, to give MMSGate2 more memory, adjust the "-m 100m" to "-m 200m" for 200 megs of memory as an example.  You can adjust the "--cpus 2" option for a VPS to use fewer cores or use more CPU cores.  However, more cores means more processes and more processes need more memory needed.  Also note the "TZ=America/New_York" value.  Depending on your time zone, you may want to change it to "TZ=America/Chicago", "TZ=America/Los_Angeles" or "TZ=America/Denver".  
 
 For Windows, use this command:
 
@@ -262,11 +256,23 @@ docker run -m 100m --name mmsgate2 -d \
   rvgo4it/mmsgate2
 ```
 
-For MacOS, NAS and Ubuntu desktop and server (includes Pi and VPS), use this command:
+For MacOS, NAS and Ubuntu desktop and server (includes Pi), use this command:
 
 ```bash
 docker run -m 100m --name mmsgate2 -d \
   -p 5061:5061 -p 38443:38443 -p 38000:38000 \
+  --cpus 2 --restart unless-stopped \
+  -e "TZ=America/New_York" \
+  -v datavol:/data \
+  -v confvol:/etc/opensips \
+  rvgo4it/mmsgate2
+```
+
+For a VPS, use this command:
+
+```bash
+docker run -m 100m --name mmsgate2 -d \
+  -p 5061:5061 -p 38443:38443 -p 192.168.200.1:38000:38000 \
   --cpus 2 --restart unless-stopped \
   -e "TZ=America/New_York" \
   -v datavol:/data \
@@ -300,6 +306,10 @@ Open your favorite web browser and connect using http to the host's IP, port 380
 For others, use the IP address you used for SSH.  It may be something like:
 
 `http://192.168.99.99:38000/admin`
+
+For a VPS, it will be:
+
+`http://192.168.200.1:38000/admin`
 
 It will prompt for an ID and password:  
 
@@ -376,7 +386,7 @@ Once done setting preferences, click "Client Config".
 
 ![](images/client.png)
 
-By default, the client config includes the sub account password in plain text.  This is useful if there are multiple PoP servers for DIDs or a non-standard realm.  You can choose to encrypt the password.  This assumes the authentication "realm" matches the domain/server for the VoIP.ms PoP.  It normally does match.  If no password is included, the client will prompt for a password.
+By default, the client config includes the sub account password in plain text.  You can choose to encrypt the password.  This assumes the authentication "realm" matches the domain/server for the VoIP.ms PoP.  It normally does match.  If no password is included, the client will prompt for a password.
 
 If using Push Notification, the config will include all sub accounts assigned the same Linphone account.  If not using Push Notification, additional sub accounts can be selected.  Each sub account can be used on only one client at a time.  If the password preference is changed or a sub account added, press Refresh.  Once ready, click the "Generate Config" button.
 
